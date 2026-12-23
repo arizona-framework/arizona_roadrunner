@@ -19,8 +19,8 @@ routes take effect without restarting the listener.
 - `routes` -- list of `t:arizona_roadrunner_router:route/0` (required)
 - `error_template` -- `{Module, Function}` answering a page crash on any
   live route, in any render target, handed the crash (see `arizona_http`).
-  Unset by default: the crashed route's render backend then answers
-  (`arizona_error_template`)
+  Unset by default: a crash then answers plain text naming the request ID;
+  `{arizona_error_template, render}` shows the crash report
 - `scheme` -- `http` (default) or `https`
 - `tls` -- `[ssl:tls_server_option()]`. Supplying it turns the listener
   into an HTTPS one, so `scheme => https` is optional sugar; pairing it
@@ -305,7 +305,7 @@ start_new(Name, Opts0) ->
     %% `Routes` is unchanged; it is idempotent, so a caller that already resolved
     %% loses nothing.
     #{routes := Routes} = Opts = arizona_config:resolve(Opts0),
-    %% The listener option set (compress, error_template, the dev reload URL) is
+    %% The listener option set (compress, error_template, the reload route's URL) is
     %% core's, baked into each live route's state (read back by `arizona_http` on
     %% a render crash) rather than a single global term two listeners would
     %% fight over.
