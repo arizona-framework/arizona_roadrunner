@@ -55,10 +55,9 @@ handle(Req) ->
     case arizona_ws:upgrade(roadrunner_req:parse_qs(Req), arizona_roadrunner_req, Req) of
         {reply, Status, Headers, Raw} ->
             {{Status, Headers ++ [{~"content-length", ~"0"}], <<>>}, Raw};
-        {upgrade, [], State} ->
-            {{websocket, ?MODULE, State}, Req};
         {upgrade, Headers, State} ->
-            %% What the route's middlewares stashed rides the 101.
+            %% The flushed lines ride the 101: the request ID, and what the route's
+            %% middlewares stashed.
             {{websocket, ?MODULE, State, #{headers => Headers}}, Req}
     end.
 
