@@ -112,6 +112,7 @@ route order and `body_buffering`.
 make precommit         # fmt, compile, checks, tests
 make test-conformance  # Arizona's conformance suite against this checkout
 make ci                # everything CI runs
+make publish           # publish to Hex, docs included (maintainers)
 ```
 
 `make test-conformance` clones Arizona (`ARIZONA_REF`, default its `main`)
