@@ -53,6 +53,14 @@ Name the adapter in the `arizona` server env; Arizona has no default:
 Roadrunner speaks HTTP/1.1, HTTP/2 and HTTP/3; set `scheme => https` with a
 `tls` list for TLS. Roadrunner's own listener options go in `proto_opts`.
 
+## Guarding pages
+
+Do not guard Arizona pages with a listener-wide roadrunner middleware (`proto_opts`) that checks
+the request path. A WebSocket upgrade names its page in the query and a live navigate names it in
+a frame, so the middleware never sees that page's path; and `//admin/` matches the route `/admin`.
+Put the check in each route's `middlewares`, which run on all of them. See
+[Guarding a page](https://github.com/arizona-framework/arizona/blob/main/docs/architecture.md#guarding-a-page).
+
 ## gRPC
 
 A `{grpc, Services, Opts}` route serves gRPC services on the same listener and
