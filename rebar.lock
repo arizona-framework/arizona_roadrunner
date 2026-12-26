@@ -1,4 +1,4 @@
 [{<<"roadrunner">>,
   {git,"https://github.com/arizona-framework/roadrunner.git",
-       {ref,"efc78fcbf3b591d4c9462c7568d72d17d86bc8d6"}},
+       {ref,"76829ea45a850d3578886b33d9482652629dea01"}},
   0}].
