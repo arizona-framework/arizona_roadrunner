@@ -300,8 +300,8 @@ route_to_roadrunner({ws, Path, Opts}, _BuildOpts) ->
 route_to_roadrunner({asset, _Path, _Source} = Route, BuildOpts) ->
     route_to_roadrunner(erlang:append_element(Route, #{}), BuildOpts);
 route_to_roadrunner({asset, Path, _Source, Opts} = Route, BuildOpts) ->
-    %% roadrunner_static serves the file whatever the method, so the allowlist
-    %% is what makes a POST/DELETE to an asset path a 405.
+    %% roadrunner_static answers GET and HEAD only. The allowlist says so to the
+    %% router, which lets a later route on the same path take the other methods.
     [
         roadrunner_route(Route, BuildOpts, #{
             path => <<Path/binary, "/*path">>,
