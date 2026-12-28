@@ -1,4 +1,8 @@
-[{<<"roadrunner">>,
-  {git,"https://github.com/arizona-framework/roadrunner.git",
-       {ref,"76829ea45a850d3578886b33d9482652629dea01"}},
-  0}].
+{"1.2.0",
+[{<<"roadrunner">>,{pkg,<<"roadrunner">>,<<"0.17.0">>},0}]}.
+[
+{pkg_hash,[
+ {<<"roadrunner">>, <<"DCC8CFA57D4D04E26702228DB8670842E221109A912D81F35CE5CBCCE772978C">>}]},
+{pkg_hash_ext,[
+ {<<"roadrunner">>, <<"8D7FDAB5F16B008D21F3FE223CB9175C9E5D19C041EB3862506BEA084A046D05">>}]}
+].
