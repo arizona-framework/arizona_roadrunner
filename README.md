@@ -11,7 +11,7 @@ suite that verifies it, are described in Arizona's
 ## Requirements
 
 - Erlang/OTP 28 or newer
-- [Arizona](https://github.com/arizona-framework/arizona) 0.5 or newer
+- [Arizona](https://github.com/arizona-framework/arizona) 0.6 or newer
 
 ## Installation
 
@@ -58,6 +58,20 @@ Name the adapter in the `arizona` server env; Arizona has no default:
 
 Roadrunner speaks HTTP/1.1, HTTP/2 and HTTP/3; set `scheme => https` with a
 `tls` list for TLS. Roadrunner's own listener options go in `proto_opts`.
+
+## Files kept in memory
+
+An `asset` route with `cache_ttl_ms` keeps its small files in memory for that many milliseconds
+(`infinity`: until the listener restarts), so that a request for one does not go to the disk:
+
+```erlang
+{asset, ~"/assets", {priv_dir, my_app, "static/assets"}, #{cache_ttl_ms => 60000}}
+```
+
+Use it for files that do not change while the node runs, not in development. Files over 64 KB, those
+reached through a symlink, and more than 32 MB in all are read from the disk as before. See
+"Files in memory" in
+[`roadrunner_static`](https://hexdocs.pm/roadrunner/roadrunner_static.html).
 
 ## Guarding pages
 

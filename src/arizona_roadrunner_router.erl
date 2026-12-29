@@ -266,11 +266,25 @@ check_route({grpc, Services, Opts}) when
     is_list(Services), is_map(Opts), not is_map_key(services, Opts)
 ->
     ok;
-check_route({grpc, _Services, _Opts} = Route) ->
+check_route({grpc, Services, Opts}) ->
+    %% Without the values, which may hold anything.
+    Route = {grpc, named(Services), named(Opts)},
     erlang:error({invalid_grpc_route, Route}, [Route], [{error_info, #{module => ?MODULE}}]);
 check_route(Route) ->
     true = is_atom(arizona_route:kind(Route)),
     ok.
+
+%% The names of services and options stay.
+named(Name) when is_atom(Name); Name =:= [] ->
+    Name;
+named([First | Rest]) when not is_integer(First) ->
+    [named(First) | named(Rest)];
+named({Name, _Value}) when is_atom(Name) ->
+    {Name, redacted};
+named(#{} = Options) ->
+    #{Name => redacted || Name := _Value <- Options};
+named(_Value) ->
+    redacted.
 
 %% Arizona's per-route data lives under the `arizona` key inside the
 %% route's `state` so roadrunner's pipeline does not interpret arizona's
@@ -347,15 +361,12 @@ client_files(_Source, Opts) -> Opts.
 %% serving (nginx `brotli_static` / `gzip_static` style -- a `<file>.br` or
 %% `<file>.gz` built by the asset pipeline is sent verbatim, brotli preferred,
 %% when the client accepts it), and path-traversal/symlink guards. Its state is
-%% `#{dir => Dir}` (not arizona-namespaced), optionally carrying `cache_control`,
-%% and it reads the `*path` wildcard binding, which arizona's route provides.
-%% roadrunner_static's state is a plain `#{dir => Dir}`; `cache_control` is
-%% threaded through only when the route declares it, so an asset route without
-%% the opt produces byte-for-byte the same responses as before.
-asset_state(Dir, #{cache_control := Value}) ->
-    #{dir => Dir, cache_control => Value};
-asset_state(Dir, _Opts) ->
-    #{dir => Dir}.
+%% `#{dir => Dir}` (not arizona-namespaced), optionally carrying `cache_control` and
+%% `cache_ttl_ms`, and it reads the `*path` wildcard binding, which arizona's route provides.
+%% `cache_control` and `cache_ttl_ms` are threaded through only when the route declares
+%% them; every other option is the route's own.
+asset_state(Dir, Opts) ->
+    (maps:with([cache_control, cache_ttl_ms], Opts))#{dir => Dir}.
 
 transform_to_roadrunner({http_transform, etag}) ->
     roadrunner_etag;
