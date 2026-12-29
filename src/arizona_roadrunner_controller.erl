@@ -34,10 +34,12 @@ body read advanced.
     Response :: roadrunner_handler:response().
 handle(Req) ->
     #{arizona := #{handler := Handler} = Route} = roadrunner_req:state(Req),
-    {Reply, ArzReq} = arizona_controller:dispatch(
-        Route, arizona_roadrunner_req:new(Req), arizona_roadrunner_server
-    ),
-    {to_roadrunner(Handler, Reply), arizona_req:raw(ArzReq)}.
+    arizona_roadrunner_crash:without_request(fun() ->
+        {Reply, ArzReq} = arizona_controller:dispatch(
+            Route, arizona_roadrunner_req:new(Req), arizona_roadrunner_server
+        ),
+        {to_roadrunner(Handler, Reply), arizona_req:raw(ArzReq)}
+    end).
 
 -doc """
 Roadrunner `handle_info/3` callback for a `{loop, ...}` reply: hands each message
@@ -50,10 +52,12 @@ to the controller's own `handle_info/3`.
 handle_info({roadrunner_disconnect, Reason}, Push, State) ->
     handle_info({arizona_disconnect, Reason}, Push, State);
 handle_info(Info, Push, {Handler, LoopState}) ->
-    case Handler:handle_info(Info, Push, LoopState) of
-        {ok, LoopState1} -> {ok, {Handler, LoopState1}};
-        {stop, LoopState1} -> {stop, {Handler, LoopState1}}
-    end.
+    arizona_roadrunner_crash:without_request(fun() ->
+        case Handler:handle_info(Info, Push, LoopState) of
+            {ok, LoopState1} -> {ok, {Handler, LoopState1}};
+            {stop, LoopState1} -> {stop, {Handler, LoopState1}}
+        end
+    end).
 
 %% --------------------------------------------------------------------
 %% Internal functions
@@ -64,6 +68,13 @@ to_roadrunner(_Handler, {Status, Headers, Body}) when is_integer(Status) ->
     {Status, binary_headers(Headers), Body};
 to_roadrunner(Handler, {loop, Status, Headers, State}) ->
     {loop, Status, binary_headers(Headers), {Handler, State}};
+%% Roadrunner calls the fun after `handle/1` has returned. It refuses anything else in its
+%% place before it sends the status.
+to_roadrunner(_Handler, {stream, Status, Headers, Fun}) when is_function(Fun, 1) ->
+    Stream = fun(Send) ->
+        arizona_roadrunner_crash:without_request(fun() -> Fun(Send) end)
+    end,
+    {stream, Status, binary_headers(Headers), Stream};
 to_roadrunner(_Handler, {Kind, Status, Headers, Payload}) ->
     {Kind, Status, binary_headers(Headers), Payload}.
 

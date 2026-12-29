@@ -31,15 +31,17 @@ handler and replies with the document under its render target's media type.
     Req :: roadrunner_req:request(),
     Response :: roadrunner_handler:response().
 handle(Req) ->
-    #{arizona := State} = roadrunner_req:state(Req),
-    #{handler := H} = State,
-    %% Hand roadrunner back the *threaded* raw request, as its handler contract
-    %% asks: in `body_buffering => manual` mode reading the body advances the
-    %% raw req's body_reader. Roadrunner also remembers the latest reader
-    %% itself and drains from it, so an older req no longer re-reads a
-    %% consumed body out of the next pipelined request.
-    {Status, Headers, Body, ArzReq1} = arizona_http:reply(
-        H, arizona_roadrunner_req:new(Req), State
-    ),
-    ContentLength = {~"content-length", integer_to_binary(iolist_size(Body))},
-    {{Status, Headers ++ [ContentLength], Body}, arizona_req:raw(ArzReq1)}.
+    arizona_roadrunner_crash:without_request(fun() ->
+        #{arizona := State} = roadrunner_req:state(Req),
+        #{handler := H} = State,
+        %% Hand roadrunner back the *threaded* raw request, as its handler contract
+        %% asks: in `body_buffering => manual` mode reading the body advances the
+        %% raw req's body_reader. Roadrunner also remembers the latest reader
+        %% itself and drains from it, so an older req no longer re-reads a
+        %% consumed body out of the next pipelined request.
+        {Status, Headers, Body, ArzReq1} = arizona_http:reply(
+            H, arizona_roadrunner_req:new(Req), State
+        ),
+        ContentLength = {~"content-length", integer_to_binary(iolist_size(Body))},
+        {{Status, Headers ++ [ContentLength], Body}, arizona_req:raw(ArzReq1)}
+    end).

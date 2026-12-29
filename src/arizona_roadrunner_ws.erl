@@ -52,14 +52,16 @@ middlewares, and returns the websocket upgrade tuple.
     Req :: roadrunner_req:request(),
     Response :: roadrunner_handler:response().
 handle(Req) ->
-    case arizona_ws:upgrade(roadrunner_req:parse_qs(Req), arizona_roadrunner_req, Req) of
-        {reply, Status, Headers, Raw} ->
-            {{Status, Headers ++ [{~"content-length", ~"0"}], <<>>}, Raw};
-        {upgrade, Headers, State} ->
-            %% The flushed lines ride the 101: the request ID, and what the route's
-            %% middlewares stashed.
-            {{websocket, ?MODULE, State, #{headers => Headers}}, Req}
-    end.
+    arizona_roadrunner_crash:without_request(fun() ->
+        case arizona_ws:upgrade(roadrunner_req:parse_qs(Req), arizona_roadrunner_req, Req) of
+            {reply, Status, Headers, Raw} ->
+                {{Status, Headers ++ [{~"content-length", ~"0"}], <<>>}, Raw};
+            {upgrade, Headers, State} ->
+                %% The flushed lines ride the 101: the request ID, and what the route's
+                %% middlewares stashed.
+                {{websocket, ?MODULE, State, #{headers => Headers}}, Req}
+        end
+    end).
 
 -doc """
 `roadrunner_ws_handler` `init/1` callback. Builds the Arizona socket
@@ -73,7 +75,9 @@ the announced fingerprints.
     State :: map(),
     Result :: roadrunner_ws_handler:result().
 init(State) ->
-    to_roadrunner(arizona_ws:init(State), State).
+    arizona_roadrunner_crash:without_request(fun() ->
+        to_roadrunner(arizona_ws:init(State), State)
+    end).
 
 -doc """
 Roadrunner `handle_frame/2` callback. Forwards text frames to the
