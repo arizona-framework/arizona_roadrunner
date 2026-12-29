@@ -75,8 +75,19 @@ to_roadrunner(_Handler, {stream, Status, Headers, Fun}) when is_function(Fun, 1)
         arizona_roadrunner_crash:without_request(fun() -> Fun(Send) end)
     end,
     {stream, Status, binary_headers(Headers), Stream};
-to_roadrunner(_Handler, {Kind, Status, Headers, Payload}) ->
-    {Kind, Status, binary_headers(Headers), Payload}.
+%% Roadrunner leaves the length of a file to its caller. Without one a client that keeps
+%% the connection over HTTP/1.1 waits for more, as nothing says where the answer ends.
+to_roadrunner(_Handler, {sendfile, Status, Headers, {_Path, _Offset, Length} = File}) ->
+    {sendfile, Status, with_length(Status, binary_headers(Headers), Length), File}.
+
+%% In place of one the controller gave: a wrong one makes the client read the rest of the
+%% file as the start of the next answer. A 204 must not have any (RFC 9110, section 8.6).
+with_length(Status, Headers, Length) ->
+    Others = [Header || {Name, _Value} = Header <- Headers, Name =/= ~"content-length"],
+    case Status of
+        204 -> Others;
+        _ -> [{~"content-length", integer_to_binary(Length)} | Others]
+    end.
 
 binary_headers(Headers) ->
     [{Name, iolist_to_binary(Value)} || {Name, Value} <- Headers].
