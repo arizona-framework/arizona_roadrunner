@@ -38,7 +38,8 @@ routes take effect without restarting the listener.
   0.9.0 also the per-connection memory bounds -- a top-level
   `recv_buffer`, and under `ws` the per-session `recv_buffer` and
   `hibernate_after` to park idle WebSocket sessions -- plus
-  `tls_handshake_timeout`)
+  `tls_handshake_timeout`). With Arizona's dev reloader on, `log => #{redact => false}`
+  is the default, so the log of a crash shows its values
 - `compress` -- `true` (default) or `false`. When true,
   `roadrunner_compress` is attached to `live` and `asset` routes so
   HTML pages and static assets above the threshold are gzip/deflate
@@ -311,7 +312,7 @@ start_new(Name, Opts0) ->
     %% fight over.
     BuildOpts = arizona_route:build_opts(Routes, Opts),
     Port = port_from_opts(Opts),
-    UserProtoOpts = maps:get(proto_opts, Opts, #{}),
+    UserProtoOpts = show_crashes_in_dev(maps:get(proto_opts, Opts, #{})),
     %% Build the route table and validate (and inject) TLS before any
     %% persistent_term write, so a misconfig crashes cleanly instead of leaving
     %% a half-written dispatch behind.
@@ -324,6 +325,16 @@ start_new(Name, Opts0) ->
     ),
     ok = check_grpc_protocols(Routes, maps:get(protocols, ListenerOpts, [http1])),
     start_listener(Name, ListenerOpts, {Routes, BuildOpts}).
+
+%% Roadrunner hides the values in the log of a crash. With the dev reloader on, Arizona's
+%% logs show them, so this one does too, unless the listener's `log` says otherwise.
+show_crashes_in_dev(ProtoOpts) ->
+    case {arizona_error:shows_values(), ProtoOpts} of
+        {true, #{log := #{} = Log}} -> ProtoOpts#{log := maps:merge(#{redact => false}, Log)};
+        {true, #{log := _}} -> ProtoOpts;
+        {true, #{}} -> ProtoOpts#{log => #{redact => false}};
+        {_, _} -> ProtoOpts
+    end.
 
 %% gRPC runs over HTTP/2 or HTTP/3 only: over HTTP/1.1 every call would be
 %% answered `505`, so a listener that serves neither refuses a gRPC route.

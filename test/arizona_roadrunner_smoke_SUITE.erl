@@ -11,7 +11,9 @@ against this package from arizona's test profile.
 -export([end_per_suite/1]).
 
 -export([serves_a_controller_route/1]).
+-export([client_files_are_asked_for_again/1]).
 -export([answers_unknown_paths_and_methods/1]).
+-export([path_is_as_sent/1]).
 -export([stops_once/1]).
 -export([error_template_is_threaded_only_when_set/1]).
 -export([named_report_shows_the_crash/1]).
@@ -23,7 +25,9 @@ against this package from arizona's test profile.
 all() ->
     [
         serves_a_controller_route,
+        client_files_are_asked_for_again,
         answers_unknown_paths_and_methods,
+        path_is_as_sent,
         stops_once,
         error_template_is_threaded_only_when_set,
         named_report_shows_the_crash,
@@ -39,6 +43,11 @@ init_per_suite(Config) ->
     {ok, _} = arizona_roadrunner_server:start(smoke, #{
         transport_opts => [{port, Port}],
         routes => [
+            {asset, ~"/client", {priv_dir, arizona, "static/assets/js"}},
+            {asset, ~"/own", {priv_dir, arizona, "static/assets/js"}, #{
+                cache_control => ~"max-age=5"
+            }},
+            {asset, ~"/other", {dir, filename:join(code:lib_dir(arizona_roadrunner), "ebin")}},
             {get, ~"/hello", arizona_roadrunner_smoke_controller, #{state => #{body => ~"hi"}}},
             {get, ~"/id", arizona_roadrunner_smoke_controller, #{state => request_id}}
         ]
@@ -49,12 +58,45 @@ end_per_suite(Config) when is_list(Config) ->
     _ = arizona_roadrunner_server:stop(smoke),
     ok = application:stop(arizona).
 
+%% A browser asks for the client's files at each load, so it has the new ones after an
+%% upgrade. A route's own word wins, and other files are left to it.
+client_files_are_asked_for_again(Config) ->
+    [
+        begin
+            {200, Head, _Body} = request_head(Config, ~"GET", Path),
+            ?assertEqual({Path, Expected}, {Path, cache_control(Head)})
+        end
+     || {Path, Expected} <- [
+            {~"/client/arizona.min.js", ~"no-cache"},
+            {~"/own/arizona.min.js", ~"max-age=5"},
+            {~"/other/arizona_roadrunner.app", none}
+        ]
+    ].
+
+cache_control(Head) ->
+    case re:run(Head, ~"\r\ncache-control: ([^\r]*)", [{capture, all_but_first, binary}]) of
+        {match, [Value]} -> Value;
+        nomatch -> none
+    end.
+
 serves_a_controller_route(Config) ->
     ?assertMatch({200, <<"hi">>}, request(Config, ~"GET", ~"/hello")).
 
 answers_unknown_paths_and_methods(Config) ->
     ?assertMatch({404, _}, request(Config, ~"GET", ~"/nope")),
     ?assertMatch({405, _}, request(Config, ~"POST", ~"/hello")).
+
+path_is_as_sent(Config) when is_list(Config) ->
+    Raw = ~"//%61/./b/",
+    Req = arizona_roadrunner_req:new(#{
+        method => ~"GET",
+        target => Raw,
+        path => Raw,
+        version => {1, 1},
+        headers => [],
+        request_id => ~"0123456789abcdef"
+    }),
+    ?assertEqual(Raw, arizona_req:path(Req)).
 
 stops_once(Config) when is_list(Config) ->
     {ok, _} = arizona_roadrunner_server:start(smoke_stop, #{
