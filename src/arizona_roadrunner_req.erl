@@ -45,13 +45,19 @@ Wraps a roadrunner request in an `arizona_req:request()` with `method`,
 request_id is the same 16-char hex token roadrunner mirrors into its
 logger metadata, so Arizona-side handlers and crash reports can be
 correlated with the adapter's access logs.
+
+`path` is the path as the client sent it (`roadrunner_req:raw_path/1`):
+Arizona redirects a page load on another spelling of its path to the declared
+one, and needs to see it for that. So `arizona_req:path/1` and
+`roadrunner_req:path/1`, which gives every spelling as one, may differ for the
+same request.
 """.
 -spec new(RoadrunnerReq) -> arizona_req:request() when
     RoadrunnerReq :: roadrunner_req:request().
 new(RoadrunnerReq) ->
     arizona_req:new(?MODULE, RoadrunnerReq, #{
         method => roadrunner_req:method(RoadrunnerReq),
-        path => roadrunner_req:path(RoadrunnerReq),
+        path => roadrunner_req:raw_path(RoadrunnerReq),
         qs => roadrunner_req:qs(RoadrunnerReq),
         request_id => roadrunner_req:request_id(RoadrunnerReq)
     }).
@@ -175,7 +181,7 @@ resolve_route(Path, Qs, Req) ->
                     _ -> <<Path/binary, "?", Qs/binary>>
                 end,
             %% Overlay the resolved route `Path` (not the transport `/ws`) so
-            %% `roadrunner_req:path/1` -- and thus `arizona_req:path/1` -- reports
+            %% `roadrunner_req:raw_path/1` -- and thus `arizona_req:path/1` -- reports
             %% the logical route on a WS handshake/navigate, matching a plain HTTP
             %% GET to the same route. Without it the stale `/ws` upgrade path would
             %% leak to any middleware reading `path/1` for a routing decision

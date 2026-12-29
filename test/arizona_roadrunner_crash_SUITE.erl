@@ -18,6 +18,7 @@ puts the path with its query there, crash or not.
 -export([reason_is_cut_to_what_a_log_needs/1]).
 -export([missing_key_is_named/1]).
 -export([crash_is_answered_with_500/1]).
+-export([dev_reloader_shows_the_crash/1]).
 
 %% logger handler callback
 -export([log/2]).
@@ -32,14 +33,13 @@ all() ->
         log_says_what_is_wrong,
         reason_is_cut_to_what_a_log_needs,
         missing_key_is_named,
-        crash_is_answered_with_500
+        crash_is_answered_with_500,
+        dev_reloader_shows_the_crash
     ].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(arizona),
-    {ok, Listen} = gen_tcp:listen(0, []),
-    {ok, Port} = inet:port(Listen),
-    ok = gen_tcp:close(Listen),
+    Port = pick_port(),
     C = arizona_roadrunner_crash_controller,
     Checked = #{action => fine, middlewares => [{C, check}]},
     {ok, _} = arizona_roadrunner_server:start(crashes, #{
@@ -188,6 +188,49 @@ missing_key_is_named(Config) when is_list(Config) ->
                 [{arizona_template, get, [nmae, #{name := Hidden}], _} | _] when is_atom(Hidden),
                 Stacktrace
             )
+    end.
+
+%% Who develops sees all of a crash, the request too. The listener's own `log` wins.
+dev_reloader_shows_the_crash(Config) when is_list(Config) ->
+    Listeners = [
+        {#{}, true},
+        {#{log => #{max_crash_size => 100000}}, true},
+        {#{log => #{redact => true}}, false}
+    ],
+    ok = application:set_env(arizona, reloader, #{enabled => true, rules => []}),
+    Seen =
+        try
+            [{ProtoOpts, shows_the_cookie(ProtoOpts)} || {ProtoOpts, _Shown} <- Listeners]
+        after
+            ok = application:unset_env(arizona, reloader)
+        end,
+    ?assertEqual(Listeners, Seen),
+    ?assertEqual(false, shows_the_cookie(#{})).
+
+pick_port() ->
+    {ok, Listen} = gen_tcp:listen(0, []),
+    {ok, Port} = inet:port(Listen),
+    ok = gen_tcp:close(Listen),
+    Port.
+
+shows_the_cookie(ProtoOpts) ->
+    Port = pick_port(),
+    {ok, _} = arizona_roadrunner_server:start(dev_crashes, #{
+        transport_opts => [{port, Port}],
+        proto_opts => ProtoOpts,
+        routes => [
+            {post, ~"/bad_match", arizona_roadrunner_crash_controller, #{action => bad_match}}
+        ]
+    }),
+    ok = logger:add_handler(?MODULE, ?MODULE, #{config => self()}),
+    try
+        {ok, _Answer} = post([{port, Port}], ~"/bad_match"),
+        Text = lists:flatten(io_lib:format("~0tp", [reports()])),
+        ?assertNotEqual(nomatch, string:find(Text, "badmatch")),
+        holds(Text, "S3CRETCOOKIE")
+    after
+        ok = logger:remove_handler(?MODULE),
+        ok = arizona_roadrunner_server:stop(dev_crashes)
     end.
 
 %% A fault that is known before the status is sent is not a `200` that breaks off.

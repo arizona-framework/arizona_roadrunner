@@ -42,8 +42,10 @@ An `{asset, ...}` route answers GET and HEAD only (plus `OPTIONS` when it carrie
 CORS transform, for the preflight); any other method gets `405` + `Allow`.
 
 An `{asset, ...}` route's optional `Opts` is `#{cache_control => binary()}` -- a
-`Cache-Control` header set verbatim on cacheable responses (off by default); use it
-only for content-hashed assets, never arizona's own stable bundle filenames.
+`Cache-Control` header set verbatim on cacheable responses (off by default). Arizona's
+own files (`{priv_dir, arizona, ...}`) are sent with `no-cache` unless the route says
+otherwise: their names stay the same, and a browser may keep a file without it for days
+after an upgrade. A year with `immutable` is only for content-hashed names.
 
 An `{asset, Path, ...}` route compiles to `Path/*path`, so the catch-all is generated
 rather than written and is invisible in the route list. Matching is first-match-wins
@@ -299,14 +301,14 @@ route_to_roadrunner({ws, Path, Opts}, _BuildOpts) ->
     ];
 route_to_roadrunner({asset, _Path, _Source} = Route, BuildOpts) ->
     route_to_roadrunner(erlang:append_element(Route, #{}), BuildOpts);
-route_to_roadrunner({asset, Path, _Source, Opts} = Route, BuildOpts) ->
+route_to_roadrunner({asset, Path, Source, Opts} = Route, BuildOpts) ->
     %% roadrunner_static answers GET and HEAD only. The allowlist says so to the
     %% router, which lets a later route on the same path take the other methods.
     [
         roadrunner_route(Route, BuildOpts, #{
             path => <<Path/binary, "/*path">>,
             handler => roadrunner_static,
-            state => asset_state(arizona_route:asset_dir(Route), Opts)
+            state => asset_state(arizona_route:asset_dir(Route), client_files(Source, Opts))
         })
     ];
 route_to_roadrunner({grpc, Services, Opts}, _BuildOpts) ->
@@ -335,6 +337,10 @@ roadrunner_route(Route, BuildOpts, Entry) ->
         end,
     Transforms = [transform_to_roadrunner(T) || T <- arizona_route:transforms(Route, BuildOpts)],
     with_transforms(Entry#{methods => Methods}, cors_options(Methods, Transforms)).
+
+%% The names of the client's files stay the same from version to version.
+client_files({priv_dir, arizona, _Sub}, Opts) -> maps:merge(#{cache_control => ~"no-cache"}, Opts);
+client_files(_Source, Opts) -> Opts.
 
 %% Assets are served by roadrunner's built-in `roadrunner_static`: zero-copy
 %% sendfile plus ETag/`If-None-Match` (304), `Range`, precompressed-sibling
