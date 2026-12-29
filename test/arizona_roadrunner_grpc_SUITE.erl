@@ -197,11 +197,16 @@ refuses_a_bad_shape(Config) when is_list(Config) ->
         })
     end,
     [
-        ?assertError({invalid_grpc_route, Route}, Start(Route))
-     || Route <- [
-            {grpc, arizona_roadrunner_grpc_echo, #{}},
-            {grpc, [arizona_roadrunner_grpc_echo], []},
-            {grpc, [arizona_roadrunner_grpc_echo], #{services => [arizona_roadrunner_grpc_echo]}}
+        ?assertError({invalid_grpc_route, {grpc, Services, Told}}, Start({grpc, Services, Opts}))
+     || {Services, Opts, Told} <- [
+            {arizona_roadrunner_grpc_echo, #{}, #{}},
+            {[arizona_roadrunner_grpc_echo], [], []},
+            {[arizona_roadrunner_grpc_echo], [{key, ~"S3CRET"}], [{key, redacted}]},
+            {
+                [arizona_roadrunner_grpc_echo],
+                #{services => [arizona_roadrunner_grpc_echo]},
+                #{services => redacted}
+            }
         ]
     ],
     ?assertEqual(undefined, persistent_term:get({arizona_roadrunner_routes, grpc_bad}, undefined)),

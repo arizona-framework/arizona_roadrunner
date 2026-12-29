@@ -4,6 +4,7 @@ Boots a listener through `arizona_roadrunner_server` and serves a controller rou
 adapter's full contract is verified by arizona's conformance suite, which runs
 against this package from arizona's test profile.
 """.
+-include_lib("common_test/include/ct.hrl").
 -include_lib("stdlib/include/assert.hrl").
 
 -export([all/0]).
@@ -20,7 +21,11 @@ against this package from arizona's test profile.
 -export([crashing_template_is_plain_text/1]).
 -export([unconfigured_crash_is_plain_text/1]).
 -export([configured_template_answers_the_crash/1]).
+-export([refused_start_tells_no_secret/1]).
+-export([refused_start_returns_no_secret/1]).
 -export([each_request_gets_its_own_id/1]).
+-export([websocket_crash_tells_no_session/1]).
+-export([asset_with_a_cache_ttl_is_served_from_memory/1]).
 
 all() ->
     [
@@ -34,7 +39,11 @@ all() ->
         crashing_template_is_plain_text,
         unconfigured_crash_is_plain_text,
         configured_template_answers_the_crash,
-        each_request_gets_its_own_id
+        refused_start_tells_no_secret,
+        refused_start_returns_no_secret,
+        each_request_gets_its_own_id,
+        websocket_crash_tells_no_session,
+        asset_with_a_cache_ttl_is_served_from_memory
     ].
 
 init_per_suite(Config) ->
@@ -233,10 +242,114 @@ request_id_of(Config) ->
     {200, Id} = request(Config, ~"GET", ~"/id"),
     Id.
 
+%% Once served, a file with `cache_ttl_ms` no longer needs the disk; one without does.
+asset_with_a_cache_ttl_is_served_from_memory(Config) ->
+    Dir = filename:join(?config(priv_dir, Config), "assets"),
+    File = filename:join(Dir, "app.js"),
+    ok = filelib:ensure_dir(File),
+    ok = file:write_file(File, ~"content"),
+    %% A file changed within the last two seconds is not held yet.
+    ok = file:change_time(File, {{2026, 1, 1}, {0, 0, 0}}),
+    Port = pick_port(),
+    {ok, _} = arizona_roadrunner_server:start(smoke_assets, #{
+        transport_opts => [{port, Port}],
+        routes => [
+            {asset, ~"/cached", {dir, Dir}, #{cache_ttl_ms => infinity}},
+            {asset, ~"/fresh", {dir, Dir}}
+        ]
+    }),
+    Get = fun(Path) -> request([{port, Port}], ~"GET", Path) end,
+    ?assertEqual({200, ~"content"}, Get(~"/cached/app.js")),
+    ?assertEqual({200, ~"content"}, Get(~"/fresh/app.js")),
+    ok = file:delete(File),
+    ?assertEqual({200, ~"content"}, Get(~"/cached/app.js")),
+    ?assertMatch({404, _}, Get(~"/fresh/app.js")),
+    ok = arizona_roadrunner_server:stop(smoke_assets).
+
 %% The build options a listener's routes were compiled with.
 build_opts(Name) ->
     {_Routes, BuildOpts} = persistent_term:get({arizona_roadrunner_routes, Name}),
     BuildOpts.
+
+%% The server logs what this one raises, with the session among the arguments. Arizona's
+%% socket catches and logs a crash after it.
+websocket_crash_tells_no_session(Config) when is_list(Config) ->
+    try arizona_roadrunner_ws:init(#{req => ~"S3CRET"}) of
+        Result -> error({no_crash, Result})
+    catch
+        Class:Reason:Stacktrace ->
+            Told = lists:flatten(io_lib:format("~0tp", [{Class, Reason, Stacktrace}])),
+            ?assertEqual(nomatch, string:find(Told, "S3CRET")),
+            ?assertNotEqual(nomatch, string:find(Told, "arizona_ws"))
+    end.
+
+%% A listener's options may hold a TLS key and its password, and an app that starts one
+%% itself logs what the start raises, stack trace included.
+refused_start_tells_no_secret(Config) when is_list(Config) ->
+    Tls = [{key, {'PrivateKeyInfo', ~"S3CRETKEY"}}, {password, "S3CRETPASS"}],
+    Https = #{scheme => https, tls => Tls, routes => []},
+    [
+        try arizona_roadrunner_server:start(refused, Opts) of
+            Started -> error({started, Started})
+        catch
+            error:Reason:Stacktrace ->
+                Told = lists:flatten(io_lib:format("~0tp", [{Reason, Stacktrace}])),
+                [
+                    ?assertEqual({Name, nomatch}, {Name, string:find(Told, Secret)})
+                 || Secret <- ["S3CRETKEY", "S3CRETPASS"]
+                ],
+                %% What is wrong is still told.
+                ?assertEqual(Name, error_name(Reason))
+        end
+     || {Name, Opts} <:- [
+            {tls_with_http_scheme, Https#{scheme => http}},
+            {https_requires_tls, #{scheme => https, routes => [], proto_opts => #{x => Tls}}},
+            {unsupported_transport_opt, #{routes => [], transport_opts => Tls}},
+            {transport_opts_not_a_list, #{routes => [], transport_opts => maps:from_list(Tls)}},
+            {invalid_grpc_route, Https#{routes => [{grpc, [], Tls}]}},
+            {proto_opts_not_a_map, #{routes => [], proto_opts => [{tls, Tls}]}},
+            {missing_routes, maps:remove(routes, Https)},
+            {options_not_a_map, maps:to_list(Https)}
+        ]
+    ].
+
+%% Neither what the start returns nor what is logged meanwhile.
+refused_start_returns_no_secret(Config) when is_list(Config) ->
+    File = code:which(?MODULE),
+    Taken = proplists:get_value(port, Config),
+    Log = arizona_roadrunner_crash_SUITE,
+    ok = logger:add_handler(?MODULE, Log, #{config => self()}),
+    try
+        [
+            begin
+                {error, Reason} = arizona_roadrunner_server:start(refused, #{
+                    transport_opts => [{port, Port}], tls => Tls, routes => []
+                }),
+                Text = lists:flatten(io_lib:format("~0tp", [[Reason | logged(Log)]])),
+                ?assertEqual({Name, nomatch}, {Name, string:find(Text, "S3CRET")}),
+                ?assertNotEqual({Name, nomatch}, {Name, string:find(Text, atom_to_list(Name))})
+            end
+         || {Name, Port, Tls} <- [
+                {eaddrinuse, Taken, [
+                    {cert, ~"C"}, {key, {'PrivateKeyInfo', ~"S3CRET"}}, {password, "S3CRET"}
+                ]},
+                {key, 0, [{certfile, File}, {key, ~"S3CRET"}]},
+                {password, 0, [{certfile, File}, {password, {"S3CRET"}}]},
+                {keyfile, 0, [{cert, ~"C"}, {keyfile, "S3CRET"}]}
+            ]
+        ]
+    after
+        ok = logger:remove_handler(?MODULE)
+    end.
+
+logged(Log) ->
+    receive
+        {Log, Event} -> [Event | logged(Log)]
+    after 200 -> []
+    end.
+
+error_name(Reason) when is_tuple(Reason) -> element(1, Reason);
+error_name(Reason) -> Reason.
 
 %% A port the OS just handed out, so parallel runs do not collide.
 pick_port() ->

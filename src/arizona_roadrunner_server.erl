@@ -38,8 +38,9 @@ routes take effect without restarting the listener.
   0.9.0 also the per-connection memory bounds -- a top-level
   `recv_buffer`, and under `ws` the per-session `recv_buffer` and
   `hibernate_after` to park idle WebSocket sessions -- plus
-  `tls_handshake_timeout`). With Arizona's dev reloader on, `log => #{redact => false}`
-  is the default, so the log of a crash shows its values
+  `tls_handshake_timeout`). With `{log, #{redact => false}}` in
+  Arizona's env, or its dev reloader on, `log => #{redact => false}` is the default, so
+  the log of a crash shows its values
 - `compress` -- `true` (default) or `false`. When true,
   `roadrunner_compress` is attached to `live` and `asset` routes so
   HTML pages and static assets above the threshold are gzip/deflate
@@ -156,16 +157,8 @@ routes from `Opts`.
 -spec start(Name, Opts) -> {ok, pid()} | {error, term()} when
     Name :: atom(),
     Opts :: map().
-start(Name, #{routes := _} = Opts0) ->
-    %% A running listener of the same name owns the route stash its WS upgrades
-    %% read: a clash is refused before anything is built or written, or they
-    %% would resolve against the rejected routes until roadrunner refused it.
-    case whereis(Name) of
-        undefined ->
-            start_new(Name, Opts0);
-        Pid ->
-            {error, {already_started, Pid}}
-    end.
+start(Name, Opts) ->
+    without_args(fun() -> start_unless_running(Name, Opts) end).
 
 -doc """
 Stops the listener named `Name` and clears its persistent terms.
@@ -263,6 +256,14 @@ this module. Picked up by `erl_error:format_exception/3`.
     Reason :: term(),
     Stacktrace :: [tuple()],
     ErrorInfo :: #{general := iolist()}.
+format_error(options_not_a_map, _ST) ->
+    #{general => "the listener options must be a map"};
+format_error(transport_opts_not_a_list, _ST) ->
+    #{general => "transport_opts must be a list"};
+format_error(missing_routes, _ST) ->
+    #{general => "the listener options have no routes => [...]"};
+format_error(proto_opts_not_a_map, _ST) ->
+    #{general => "proto_opts must be a map"};
 format_error(https_requires_tls, [{_M, _F, _Args, _Info} | _]) ->
     #{general => "scheme => https requires tls => [...] in opts or proto_opts.tls => [...]"};
 format_error(tls_with_http_scheme, [{_M, _F, _Args, _Info} | _]) ->
@@ -297,6 +298,36 @@ format_error({unsupported_transport_opt, Opt}, _ST) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
+%% The options may hold a TLS key and its password. Whoever starts a listener logs what
+%% this raises with its stack trace, whose first entry can hold the arguments of the call
+%% that raised, so each is cut to its arity: the reason and the line still say what is
+%% wrong.
+without_args(Fun) ->
+    try
+        Fun()
+    catch
+        Class:Reason:Stacktrace ->
+            erlang:raise(Class, Reason, arizona_roadrunner_crash:without_args(Stacktrace))
+    end.
+
+start_unless_running(_Name, Opts) when not is_map(Opts) ->
+    erlang:error(options_not_a_map, none, [{error_info, #{module => ?MODULE}}]);
+start_unless_running(_Name, Opts) when not is_map_key(routes, Opts) ->
+    erlang:error(missing_routes, none, [{error_info, #{module => ?MODULE}}]);
+start_unless_running(Name, Opts0) ->
+    %% A running listener of the same name owns the route stash its WS upgrades
+    %% read: a clash is refused before anything is built or written, or they
+    %% would resolve against the rejected routes until roadrunner refused it.
+    case whereis(Name) of
+        undefined ->
+            start_new(Name, Opts0);
+        Pid ->
+            {error, {already_started, Pid}}
+    end.
+
+start_new(_Name, #{proto_opts := ProtoOpts}) when not is_map(ProtoOpts) ->
+    %% Without them: a TLS key and its password may be in there.
+    erlang:error(proto_opts_not_a_map, none, [{error_info, #{module => ?MODULE}}]);
 start_new(Name, Opts0) ->
     %% Arizona does not list roadrunner as an application (a server-less consumer
     %% never boots it), so the adapter starts it on its first listener.
@@ -312,7 +343,9 @@ start_new(Name, Opts0) ->
     %% fight over.
     BuildOpts = arizona_route:build_opts(Routes, Opts),
     Port = port_from_opts(Opts),
-    UserProtoOpts = show_crashes_in_dev(maps:get(proto_opts, Opts, #{})),
+    UserProtoOpts = arizona_roadrunner_crash:around(
+        show_crashes_as_arizona(maps:get(proto_opts, Opts, #{}))
+    ),
     %% Build the route table and validate (and inject) TLS before any
     %% persistent_term write, so a misconfig crashes cleanly instead of leaving
     %% a half-written dispatch behind.
@@ -326,9 +359,10 @@ start_new(Name, Opts0) ->
     ok = check_grpc_protocols(Routes, maps:get(protocols, ListenerOpts, [http1])),
     start_listener(Name, ListenerOpts, {Routes, BuildOpts}).
 
-%% Roadrunner hides the values in the log of a crash. With the dev reloader on, Arizona's
-%% logs show them, so this one does too, unless the listener's `log` says otherwise.
-show_crashes_in_dev(ProtoOpts) ->
+%% Roadrunner hides the values in the log of a crash. When Arizona's logs show them, by its
+%% `log` env or with the dev reloader on, this one does too, unless the listener's `log` says
+%% otherwise.
+show_crashes_as_arizona(ProtoOpts) ->
     case {arizona_error:shows_values(), ProtoOpts} of
         {true, #{log := #{} = Log}} -> ProtoOpts#{log := maps:merge(#{redact => false}, Log)};
         {true, #{log := _}} -> ProtoOpts;
@@ -440,10 +474,17 @@ check_transport_opts([]) ->
     ok;
 check_transport_opts([{port, _Port} | Rest]) ->
     check_transport_opts(Rest);
+%% Its name alone: a TLS `password` ends up here by mistake.
 check_transport_opts([Opt | _Rest]) ->
     erlang:error(
-        {unsupported_transport_opt, Opt}, [Opt], [{error_info, #{module => ?MODULE}}]
-    ).
+        {unsupported_transport_opt, option_name(Opt)}, none, [{error_info, #{module => ?MODULE}}]
+    );
+check_transport_opts(_NoList) ->
+    erlang:error(transport_opts_not_a_list, none, [{error_info, #{module => ?MODULE}}]).
+
+option_name(Opt) when is_atom(Opt) -> Opt;
+option_name(Opt) when is_tuple(Opt), is_atom(element(1, Opt)) -> element(1, Opt);
+option_name(_Opt) -> unknown.
 
 %% Translate the `scheme => https` shorthand into roadrunner's
 %% `tls => [...]` listener opt. Top-level `tls` overrides
@@ -458,10 +499,10 @@ maybe_inject_tls(ListenerOpts, #{scheme := https, tls := Tls}) ->
     ListenerOpts#{tls => Tls};
 maybe_inject_tls(#{tls := _} = ListenerOpts, #{scheme := https}) ->
     ListenerOpts;
-maybe_inject_tls(_ListenerOpts, #{scheme := https} = Opts) ->
-    erlang:error(https_requires_tls, [Opts], [{error_info, #{module => ?MODULE}}]);
-maybe_inject_tls(_ListenerOpts, #{scheme := http, tls := _} = Opts) ->
-    erlang:error(tls_with_http_scheme, [Opts], [{error_info, #{module => ?MODULE}}]);
+maybe_inject_tls(_ListenerOpts, #{scheme := https}) ->
+    erlang:error(https_requires_tls, none, [{error_info, #{module => ?MODULE}}]);
+maybe_inject_tls(_ListenerOpts, #{scheme := http, tls := _}) ->
+    erlang:error(tls_with_http_scheme, none, [{error_info, #{module => ?MODULE}}]);
 maybe_inject_tls(ListenerOpts, #{tls := Tls}) ->
     ListenerOpts#{tls => Tls};
 maybe_inject_tls(ListenerOpts, _Opts) ->

@@ -10,7 +10,10 @@ stack trace or in the reason.
 -export([no_clause/2]).
 -export([bad_match/2]).
 -export([thrown/2]).
+-export([thrown_login/2]).
+-export([thrown_redirect/2]).
 -export([linked/2]).
+-export([call/3]).
 -export([loop/2]).
 -export([last_words/2]).
 -export([streamed/2]).
@@ -34,6 +37,37 @@ bad_match(Req, _Ctx) -> error({badmatch, {Req, [{seen, Req}]}}).
 
 -spec thrown(term(), term()) -> no_return().
 thrown(Req, _Ctx) -> throw({refused, Req}).
+
+%% Replies for `call/3`.
+-spec thrown_login(term(), term()) -> no_return().
+thrown_login(_Req, _Ctx) ->
+    Headers = [{~"location", ~"/in"}, {~"set-cookie", ~"s=S3CRETCOOKIE"}],
+    throw({respond, {302, Headers, ~""}}).
+
+-spec thrown_redirect(term(), term()) -> no_return().
+thrown_redirect(Req, _Ctx) -> throw({go, ~"/in", Req}).
+
+%% A middleware of the listener that answers with what an action throws.
+-spec call(Req, Next, State) -> roadrunner_handler:result() when
+    Req :: roadrunner_req:request(),
+    Next :: roadrunner_middleware:next(),
+    State :: catches | lets_pass | {raises, error | exit}.
+call(Req, Next, lets_pass) ->
+    {Response, Req1} = Next(Req),
+    {Response, Req1};
+call(Req, Next, {raises, Class}) ->
+    try
+        Next(Req)
+    catch
+        throw:Thrown -> erlang:raise(Class, {unexpected, Thrown}, [])
+    end;
+call(Req, Next, catches) ->
+    try
+        Next(Req)
+    catch
+        throw:{respond, Reply} -> {Reply, Req};
+        throw:{go, To, Thrown} -> {{302, [{~"location", To}], ~""}, arizona_req:raw(Thrown)}
+    end.
 
 %% The reason of a process that crashed elsewhere: it brings a stack trace of its own.
 -spec linked(term(), term()) -> no_return().

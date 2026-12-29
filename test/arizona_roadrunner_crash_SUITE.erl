@@ -19,6 +19,8 @@ puts the path with its query there, crash or not.
 -export([missing_key_is_named/1]).
 -export([crash_is_answered_with_500/1]).
 -export([dev_reloader_shows_the_crash/1]).
+-export([listener_middleware_catches_a_throw_whole/1]).
+-export([uncaught_throw_is_logged_without_the_request/1]).
 
 %% logger handler callback
 -export([log/2]).
@@ -34,7 +36,9 @@ all() ->
         reason_is_cut_to_what_a_log_needs,
         missing_key_is_named,
         crash_is_answered_with_500,
-        dev_reloader_shows_the_crash
+        dev_reloader_shows_the_crash,
+        listener_middleware_catches_a_throw_whole,
+        uncaught_throw_is_logged_without_the_request
     ].
 
 init_per_suite(Config) ->
@@ -101,10 +105,25 @@ reason_loses_only_the_request(Config) when is_list(Config) ->
     [
         ?assertEqual({Class, Expected}, raised(Class, Reason))
      || {Class, Reason, Expected} <- [
-            {error, {badmatch, {error, [1 | 2]}}, {badmatch, {error, [1 | 2]}}},
+            {error, {told, {error, [1 | 2]}}, {told, {error, [1 | 2]}}},
             {error, {badkey, id}, {badkey, id}},
             {error, {badfun, ~"secret"}, {badfun, redacted}},
+            {error, {told, {[{~"s", secret}], Req}}, {told, {redacted, redacted}}},
+            {error, {told, {ok, ~"password=secret", Req}}, {told, {ok, redacted, redacted}}},
+            {throw, {~"secret", Req}, {redacted, redacted}},
+            {throw, [refused, ~"secret", Req], [refused, redacted, redacted]},
+            {throw, {refused, #{told => ~"secret", req => Req}},
+                {refused, #{told => redacted, req => redacted}}},
+            {throw, {refused, {missing_role, admin}, Req},
+                {refused, {missing_role, admin}, redacted}},
+            {throw, {refused, #{~"Authorization" => ~"secret", ~"host" => h}},
+                {refused, #{~"Authorization" => redacted, ~"host" => h}}},
+            {error, {told, [{~"cookie", ~"secret"}, {~"host", h}]},
+                {told, [{~"cookie", redacted}, {~"host", h}]}},
+            {error, {upstream, 503, #{method => ~"GET", headers => []}},
+                {upstream, 503, #{method => ~"GET", headers => []}}},
             {error, {badkey, ~"user_id"}, {badkey, ~"user_id"}},
+            {error, {badkey, 5511987654321}, {badkey, redacted}},
             {error, {badkey, ~"Content-Type"}, {badkey, ~"Content-Type"}},
             {error, {badkey, ~"token9f3b"}, {badkey, redacted}},
             {error, {badkey, id, #{a => secret}}, {badkey, id, redacted}},
@@ -113,22 +132,21 @@ reason_loses_only_the_request(Config) when is_list(Config) ->
             {error, {badarity, {fun erlang:node/0, [secret]}}, {badarity, {fun erlang:node/0, 1}}},
             {error, {exception, undef, [{m, f, [secret], []}]},
                 {exception, undef, [{m, f, 1, []}]}},
-            {error, {badmatch, #{adapter => pump, raw => 1, method => fast}},
-                {badmatch, #{adapter => pump, raw => 1, method => fast}}},
-            {error, {badmatch, {error, {timeout, Call}}},
-                {badmatch, {error, {timeout, {gen_server, call, [auth, redacted]}}}}},
-            {exit, {{{badmatch, 1}, [{m, f, [Req], []}]}, Call}, {
-                {{badmatch, 1}, [{m, f, 1, []}]}, {gen_server, call, [auth, redacted]}
+            {error, {told, #{adapter => pump, raw => 1, method => fast}},
+                {told, #{adapter => pump, raw => 1, method => fast}}},
+            {error, {told, {error, {timeout, Call}}},
+                {told, {error, {timeout, {gen_server, call, [auth, redacted]}}}}},
+            {exit, {{{told, 1}, [{m, f, [Req], []}]}, Call}, {
+                {{told, 1}, [{m, f, 1, []}]}, {gen_server, call, [auth, redacted]}
             }},
             {error, {unsupported_type, {id, ~"secret"}}, {unsupported_type, redacted}},
             %% What only looks like a call or a stack frame says what went wrong.
-            {error, {badmatch, {error, invalid, ["taken"]}},
-                {badmatch, {error, invalid, ["taken"]}}},
+            {error, {told, {error, invalid, ["taken"]}}, {told, {error, invalid, ["taken"]}}},
             {error, {case_clause, {error, db_down, "refused"}},
                 {case_clause, {error, db_down, "refused"}}},
-            {error, {badmatch, {ok, rows, []}}, {badmatch, {ok, rows, []}}},
-            {error, {badmatch, {error, db, "08006", "refused"}},
-                {badmatch, {error, db, "08006", "refused"}}},
+            {error, {told, {ok, rows, []}}, {told, {ok, rows, []}}},
+            {error, {told, {error, db, "08006", "refused"}},
+                {told, {error, db, "08006", "refused"}}},
             {throw, [#{Req => [Req | Req]}], [#{redacted => [redacted | redacted]}]},
             {exit, {badarg, [{m, f, 2, [Info]}]}, {badarg, [{m, f, 2, [Kept]}]}},
             {exit, {undef, [{m, f, [Req, 1], [{line, 3}]}]}, {undef, [{m, f, 2, [{line, 3}]}]}},
@@ -146,14 +164,14 @@ reason_is_cut_to_what_a_log_needs(Config) when is_list(Config) ->
     Long = binary:copy(~"x", 1000000),
     [
         begin
-            {error, {badmatch, Cut}} = raised(error, {badmatch, Term}),
+            {error, {told, Cut}} = raised(error, {told, Term}),
             ?assert(iolist_size(io_lib:format("~p", [Cut])) < 100000)
         end
      || Term <- [Deep, Rows, Long, #{Long => Rows}, {Deep, [Rows | Deep]}]
     ],
     %% What fits stays whole.
     Small = #{~"name" => ~"Ada", ~"tags" => [~"a", [1, 2.5, {ok, nil}]]},
-    ?assertEqual({error, {badmatch, Small}}, raised(error, {badmatch, Small})),
+    ?assertEqual({error, {told, Small}}, raised(error, {told, Small})),
     %% A reply that is thrown may be caught above.
     Reply = {respond, 422, Long, lists:seq(1, 5000)},
     ?assertEqual({throw, Reply}, raised(throw, Reply)),
@@ -207,6 +225,52 @@ dev_reloader_shows_the_crash(Config) when is_list(Config) ->
     ?assertEqual(Listeners, Seen),
     ?assertEqual(false, shows_the_cookie(#{})).
 
+%% An app may answer with what an action throws. That works the same whether the log shows
+%% values or not, or who develops would not see the fault.
+listener_middleware_catches_a_throw_whole(Config) when is_list(Config) ->
+    [
+        with_middleware(catches, fun(Listener) ->
+            ok = application:set_env(arizona, log, #{redact => Redact}),
+            {ok, Login} = post(Listener, ~"/thrown_login"),
+            {ok, Redirect} = post(Listener, ~"/thrown_redirect"),
+            [
+                ?assertMatch({Redact, <<"HTTP/1.1 302", _/binary>>}, {Redact, Answer})
+             || Answer <- [Login, Redirect]
+            ],
+            ?assert(holds(binary_to_list(Login), "s=S3CRETCOOKIE")),
+            ?assertNotEqual(nomatch, binary:match(Redirect, ~"location: /in"))
+        end)
+     || Redact <- [true, false]
+    ].
+
+%% A middleware that only looks at the answer, and one that makes an error of a throw.
+uncaught_throw_is_logged_without_the_request(Config) when is_list(Config) ->
+    Paths = [~"/thrown_login", ~"/thrown_redirect", ~"/thrown", ~"/streamed", ~"/bad_match"],
+    [
+        with_middleware(State, fun(Listener) ->
+            [logged_without_secrets(Path, fun() -> post(Listener, Path) end) || Path <- Paths]
+        end)
+     || State <- [lets_pass, {raises, error}, {raises, exit}]
+    ].
+
+with_middleware(State, Test) ->
+    Port = pick_port(),
+    C = arizona_roadrunner_crash_controller,
+    {ok, _} = arizona_roadrunner_server:start(with_middleware, #{
+        transport_opts => [{port, Port}],
+        proto_opts => #{middlewares => [{C, State}]},
+        routes => [
+            {post, <<"/", (atom_to_binary(Action))/binary>>, C, #{action => Action}}
+         || Action <- [thrown_login, thrown_redirect, thrown, streamed, bad_match]
+        ]
+    }),
+    try
+        Test([{port, Port}])
+    after
+        ok = application:unset_env(arizona, log),
+        ok = arizona_roadrunner_server:stop(with_middleware)
+    end.
+
 pick_port() ->
     {ok, Listen} = gen_tcp:listen(0, []),
     {ok, Port} = inet:port(Listen),
@@ -237,7 +301,7 @@ shows_the_cookie(ProtoOpts) ->
 crash_is_answered_with_500(Config) ->
     [
         ?assertMatch({Path, {ok, <<"HTTP/1.1 500", _/binary>>}}, {Path, post(Config, Path)})
-     || Path <- [~"/no_clause", ~"/bare_reply", ~"/no_server", ~"/checked"]
+     || Path <- [~"/no_clause", ~"/bare_reply", ~"/no_server", ~"/stream_without_fun", ~"/checked"]
     ].
 
 raised(Class, Reason) ->
