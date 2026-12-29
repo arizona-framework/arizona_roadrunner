@@ -192,7 +192,13 @@ routes(Routes, BuildOpts) when is_map(BuildOpts) ->
     %% Roadrunner serves every route kind, so classifying only refuses a term
     %% that is no route, naming the valid shapes.
     ok = lists:foreach(fun check_route/1, Routes),
-    open_cors_options(lists:flatmap(fun(R) -> route_to_roadrunner(R, BuildOpts) end, Routes)).
+    Entries = lists:flatmap(fun(R) -> route_to_roadrunner(R, BuildOpts) end, Routes),
+    open_cors_options(
+        case lists:any(fun is_controller/1, Routes) of
+            true -> [with_own_process(Entry) || Entry <- Entries];
+            false -> Entries
+        end
+    ).
 
 -doc """
 The innermost roadrunner middleware of a route whose `OPTIONS` was opened only
@@ -285,6 +291,17 @@ named(#{} = Options) ->
     #{Name => redacted || Name := _Value <- Options};
 named(_Value) ->
     redacted.
+
+%% Any controller may answer with a `{stream, ...}` or a `{loop, ...}` that waits for messages in
+%% the connection's process. The MCP and the reload endpoint take only their own.
+is_controller({grpc, _Services, _Opts}) -> false;
+is_controller(Route) -> arizona_route:kind(Route) =:= controller.
+
+%% See `arizona_roadrunner_http`.
+with_own_process(#{handler := arizona_roadrunner_http, state := State} = Entry) ->
+    Entry#{state := State#{own_process => true}};
+with_own_process(Entry) ->
+    Entry.
 
 %% Arizona's per-route data lives under the `arizona` key inside the
 %% route's `state` so roadrunner's pipeline does not interpret arizona's

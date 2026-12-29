@@ -56,6 +56,16 @@ Any option value (`port`, `scheme`, `tls` cert paths, `proto_opts` tunables)
 may be an env-var reference resolved at startup -- `{env, "PORT", 8080}` or the
 required `{env, "PORT"}`. See `m:arizona_config`.
 
+## Requests of one connection
+
+Over HTTP/1.1 Roadrunner runs all requests of a connection in its process, one after the other,
+and behind a proxy that keeps its connections they come from different visitors. A `{loop, ...}`
+or `{stream, ...}` reply that waits for messages waits in that process. So on a listener with a
+controller each page is rendered in a process of its own, which ends with it: what its `mount/1`
+left there reaches nobody. A controller's action, its middlewares and those in `proto_opts` still
+run in the connection's process: cancel a timer, leave a `pg` group and end a monitor of theirs
+yourself. HTTP/2 and HTTP/3 run each request in a process of its own.
+
 ## Enabling HTTP/2
 
 Roadrunner ships with HTTP/2 support (RFC 9113, h2spec-compliant).

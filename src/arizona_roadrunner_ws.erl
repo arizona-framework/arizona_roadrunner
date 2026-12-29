@@ -55,7 +55,8 @@ handle(Req) ->
     arizona_roadrunner_crash:without_request(fun() ->
         case arizona_ws:upgrade(roadrunner_req:parse_qs(Req), arizona_roadrunner_req, Req) of
             {reply, Status, Headers, Raw} ->
-                {{Status, Headers ++ [{~"content-length", ~"0"}], <<>>}, Raw};
+                Lines = Headers ++ [{~"content-length", ~"0"} | closing(Req)],
+                {{Status, Lines, <<>>}, Raw};
             {upgrade, Headers, State} ->
                 %% The flushed lines ride the 101: the request ID, and what the route's
                 %% middlewares stashed.
@@ -123,6 +124,15 @@ handle_drain(Deadline, #{socket := Sock, req := Req} = State) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% The page's middlewares ran in the connection's process, and what they left there, such as a
+%% timer, would send its message to the event stream of the next visitor behind a proxy. An
+%% upgrade keeps the connection to itself; a refused one does not use it again.
+closing(Req) ->
+    case roadrunner_req:version(Req) of
+        {1, _} -> [{~"connection", ~"close"}];
+        _ -> []
+    end.
 
 to_roadrunner({ok, Sock}, State) ->
     {ok, State#{socket => Sock}};

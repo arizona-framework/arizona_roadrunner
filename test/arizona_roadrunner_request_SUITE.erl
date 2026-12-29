@@ -1,7 +1,8 @@
 -module(arizona_roadrunner_request_SUITE).
 -moduledoc """
 What arizona's conformance suite does not ask of this adapter: header fields sent
-twice, bodies that cannot be read, and the ways to turn TLS on.
+twice, bodies that cannot be read, where the answer with a file ends, and the ways to
+turn TLS on.
 """.
 -include_lib("stdlib/include/assert.hrl").
 
@@ -16,6 +17,7 @@ twice, bodies that cannot be read, and the ways to turn TLS on.
 -export([a_body_that_stops_is_a_timeout/1]).
 -export([a_malformed_body_is_invalid/1]).
 -export([trailers_over_a_limit_are_too_large/1]).
+-export([a_file_says_how_long_it_is/1]).
 -export([tls_is_on_with_certificates/1]).
 -export([a_scheme_that_contradicts_the_certificates_is_refused/1]).
 -export([the_port_may_be_a_listener_option/1]).
@@ -29,6 +31,7 @@ all() ->
         a_body_that_stops_is_a_timeout,
         a_malformed_body_is_invalid,
         trailers_over_a_limit_are_too_large,
+        a_file_says_how_long_it_is,
         tls_is_on_with_certificates,
         a_scheme_that_contradicts_the_certificates_is_refused,
         the_port_may_be_a_listener_option
@@ -55,6 +58,16 @@ routes() ->
     [
         {get, ~"/list", arizona_roadrunner_request_controller, #{state => {header, ~"x-list"}}},
         {get, ~"/cookie", arizona_roadrunner_request_controller, #{state => {header, ~"cookie"}}},
+        {get, ~"/file", arizona_roadrunner_request_controller, #{state => {file, 200, [], 1, 20}}},
+        {get, ~"/file/wrong", arizona_roadrunner_request_controller, #{
+            state => {file, 200, [{~"content-length", ~"10"}], 1, 20}
+        }},
+        {get, ~"/file/empty", arizona_roadrunner_request_controller, #{
+            state => {file, 200, [], 0, 0}
+        }},
+        {get, ~"/file/none", arizona_roadrunner_request_controller, #{
+            state => {file, 204, [], 1, 20}
+        }},
         {post, ~"/body", arizona_roadrunner_request_controller, #{state => body}}
     ].
 
@@ -97,6 +110,39 @@ trailers_over_a_limit_are_too_large(Config) ->
     ].
 
 chunked(Chunks) -> [~"transfer-encoding: chunked\r\n\r\n", Chunks].
+
+%% ===========================================================================
+%% Files
+%% ===========================================================================
+
+%% Else a client that keeps the connection waits for more. The next answer on it shows
+%% that the first one ended. A wrong length of the controller's is not sent.
+a_file_says_how_long_it_is(Config) ->
+    {ok, <<_, File:20/binary, _/binary>>} = file:read_file(
+        code:which(arizona_roadrunner_request_controller)
+    ),
+    [
+        begin
+            Two = [
+                [~"GET ", Path, ~" HTTP/1.1\r\nhost: localhost\r\n\r\n"],
+                request(~"GET", ~"/list", ~"x-list: next\r\n\r\n")
+            ],
+            [Head, Rest] = binary:split(answer(Config, Two), ~"\r\n\r\n"),
+            ?assertEqual(
+                Lines, [L || L = <<"content-length", _/binary>> <- lines(Head)], Path
+            ),
+            <<Body:(byte_size(Body))/binary, Next/binary>> = Rest,
+            ?assertEqual(~"next", body(Next))
+        end
+     || {Path, Lines, Body} <- [
+            {~"/file", [~"content-length: 20"], File},
+            {~"/file/wrong", [~"content-length: 20"], File},
+            {~"/file/empty", [~"content-length: 0"], ~""},
+            {~"/file/none", [], ~""}
+        ]
+    ].
+
+lines(Head) -> binary:split(Head, ~"\r\n", [global]).
 
 %% ===========================================================================
 %% TLS and the port
@@ -177,12 +223,14 @@ request(Method, Path, Rest) ->
     [Method, ~" ", Path, ~" HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n", Rest].
 
 %% The body of the answer to one request on a connection of its own.
-send(Config, Request) ->
+send(Config, Request) -> body(answer(Config, Request)).
+
+answer(Config, Request) ->
     {ok, Sock} = gen_tcp:connect("localhost", proplists:get_value(port, Config), [
         binary, {active, false}
     ]),
     ok = gen_tcp:send(Sock, Request),
-    body(read(gen_tcp, Sock, [])).
+    read(gen_tcp, Sock, []).
 
 %% Until the server closes.
 read(Transport, Sock, Acc) ->
