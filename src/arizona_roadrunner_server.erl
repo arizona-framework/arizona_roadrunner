@@ -133,7 +133,9 @@ arizona_roadrunner_server:start(arizona_http, #{
 %% API function exports
 %% --------------------------------------------------------------------
 
+-ifdef(ARIZONA).
 -behaviour(arizona_server).
+-endif.
 
 -export([start/2]).
 -export([stop/1]).
