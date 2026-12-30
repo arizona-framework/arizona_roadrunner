@@ -8,7 +8,9 @@ an `arizona_req:request()` with `method` and `path` eagerly populated
 and everything else lazy-loaded on first access.
 """.
 
+-ifdef(ARIZONA).
 -behaviour(arizona_req).
+-endif.
 
 %% --------------------------------------------------------------------
 %% API function exports
